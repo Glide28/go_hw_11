@@ -1,15 +1,6 @@
 # Ledger
 
-**Группа:** BHEMBD-25
-
-**Студент:** Арсений Паниклов
-
-Ledger хранит бюджеты и транзакции в PostgreSQL, проверяет лимиты и
-кэширует сводные отчёты в Redis на 30 секунд.
-
-```powershell
-goose -dir ./ledger/migrations postgres $env:DATABASE_URL up
-goose -dir ./ledger/migrations postgres $env:DATABASE_URL down
-```
-
-Переменные окружения: `DATABASE_URL`, `REDIS_ADDR`, `REDIS_DB`, `REDIS_PASSWORD`.
+Домен CashCraft, PostgreSQL, Redis и сервер gRPC. Контракт находится в
+[`proto/ledger/v1/ledger.proto`](../proto/ledger/v1/ledger.proto).
+При запуске через Compose Goose применяет миграции до запуска сервера.
+Переменные и команды приведены в [общем README](../README.md).

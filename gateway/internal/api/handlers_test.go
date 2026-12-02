@@ -2,40 +2,45 @@ package api
 
 import (
 	"context"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/Glide28/go_hw_10/ledger"
 )
 
 type fakeService struct {
-	budgets      []ledger.Budget
-	transactions []ledger.Transaction
+	budgets      []Budget
+	transactions []Transaction
 	reportDelay  time.Duration
 }
 
-func (f *fakeService) SetBudget(_ context.Context, budget ledger.Budget) (ledger.Budget, error) {
+func (f *fakeService) Ready(context.Context) bool { return true }
+
+func (f *fakeService) SetBudget(_ context.Context, budget Budget) (Budget, error) {
 	f.budgets = append(f.budgets, budget)
 	return budget, nil
 }
-func (f *fakeService) ListBudgets(context.Context) ([]ledger.Budget, error) {
+func (f *fakeService) ListBudgets(context.Context) ([]Budget, error) {
 	return f.budgets, nil
 }
-func (f *fakeService) AddTransaction(_ context.Context, transaction ledger.Transaction) (ledger.Transaction, error) {
+func (f *fakeService) AddTransaction(_ context.Context, transaction Transaction) (Transaction, error) {
+	if transaction.Amount <= 0 {
+		return Transaction{}, status.Error(codes.InvalidArgument, "amount must be positive")
+	}
 	transaction.ID = len(f.transactions) + 1
 	f.transactions = append(f.transactions, transaction)
 	return transaction, nil
 }
-func (f *fakeService) BulkImport(_ context.Context, items []ledger.Transaction, _ int) (ledger.ImportSummary, error) {
-	return ledger.ImportSummary{Accepted: len(items), Errors: []ledger.ImportError{}}, nil
+func (f *fakeService) BulkImport(_ context.Context, items []Transaction, _ int) (ImportSummary, error) {
+	return ImportSummary{Accepted: len(items), Errors: []ImportError{}}, nil
 }
-func (f *fakeService) ListTransactions(context.Context) ([]ledger.Transaction, error) {
+func (f *fakeService) ListTransactions(context.Context) ([]Transaction, error) {
 	return f.transactions, nil
 }
-func (f *fakeService) GetReportSummary(ctx context.Context, _, _ time.Time) ([]ledger.ReportItem, error) {
+func (f *fakeService) GetReportSummary(ctx context.Context, _, _ time.Time) ([]ReportItem, error) {
 	if f.reportDelay > 0 {
 		select {
 		case <-time.After(f.reportDelay):
@@ -43,7 +48,7 @@ func (f *fakeService) GetReportSummary(ctx context.Context, _, _ time.Time) ([]l
 			return nil, ctx.Err()
 		}
 	}
-	return []ledger.ReportItem{{Category: "еда", Total: 1250}}, nil
+	return []ReportItem{{Category: "еда", Total: 1250}}, nil
 }
 
 func perform(handler http.Handler, method, path, body string) *httptest.ResponseRecorder {

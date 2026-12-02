@@ -2,40 +2,65 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
+	"time"
 
 	"github.com/Glide28/go_hw_10/gateway/internal/api"
-	"github.com/Glide28/go_hw_10/ledger"
-	ledgerrpc "github.com/Glide28/go_hw_10/ledger/rpc"
 )
 
 func main() {
-	ctx := context.Background()
-	var application ledger.Service
-	var closeFn func()
-	var err error
-	if address := os.Getenv("LEDGER_GRPC_ADDR"); address != "" {
-		client, dialErr := ledgerrpc.Dial(address)
-		if dialErr != nil {
-			log.Fatal(dialErr)
-		}
-		application = client
-		closeFn = func() { _ = client.Close() }
-		log.Printf("Gateway uses Ledger gRPC service at %s", address)
-	} else {
-		application, closeFn, err = ledger.OpenService(ctx)
-		if err != nil {
-			log.Fatal(err)
-		}
-		log.Println("Gateway uses embedded Ledger service")
-	}
-	defer closeFn()
-
-	handler := api.NewHandler(application)
-	log.Println("Gateway is listening on http://localhost:8080")
-	if err := http.ListenAndServe(":8080", handler); err != nil {
+	if err := run(); err != nil {
 		log.Fatal(err)
+	}
+}
+
+func run() error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if os.Getenv("JWT_SECRET") == "" {
+		return errors.New("JWT_SECRET must be set")
+	}
+
+	address := os.Getenv("LEDGER_ADDR")
+	if address == "" {
+		address = "localhost:50051"
+	}
+	client, err := api.DialLedger(address)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+
+	port := os.Getenv("GATEWAY_PORT")
+	if port == "" {
+		port = "8080"
+	}
+	server := &http.Server{
+		Addr:              ":" + port,
+		Handler:           api.NewHandler(client),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	errs := make(chan error, 1)
+	go func() {
+		log.Printf("Gateway listening on %s, Ledger target %s", server.Addr, address)
+		errs <- server.ListenAndServe()
+	}()
+
+	select {
+	case err := <-errs:
+		return err
+	case <-ctx.Done():
+		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := server.Shutdown(shutdown); err != nil {
+			_ = server.Close()
+			return err
+		}
+		return nil
 	}
 }

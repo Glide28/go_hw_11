@@ -4,21 +4,21 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"log"
 	"net/http"
 	"os"
 	"strconv"
 	"time"
-
-	"github.com/Glide28/go_hw_10/ledger"
 )
 
 type Server struct {
-	ledger ledger.Service
+	ledger ledgerService
 	auth   *authService
 }
 
-func NewHandler(service ledger.Service) http.Handler {
+func NewHandler(service ledgerService) http.Handler {
 	timeout := 2 * time.Second
 	if configured := os.Getenv("REQUEST_TIMEOUT"); configured != "" {
 		if parsed, err := time.ParseDuration(configured); err == nil && parsed > 0 {
@@ -28,7 +28,7 @@ func NewHandler(service ledger.Service) http.Handler {
 	return NewHandlerWithTimeout(service, timeout)
 }
 
-func NewHandlerWithTimeout(service ledger.Service, timeout time.Duration) http.Handler {
+func NewHandlerWithTimeout(service ledgerService, timeout time.Duration) http.Handler {
 	s := &Server{ledger: service, auth: newAuthService(os.Getenv("JWT_SECRET"))}
 	protected := http.NewServeMux()
 	protected.HandleFunc("POST /api/transactions", s.createTransaction)
@@ -44,6 +44,13 @@ func NewHandlerWithTimeout(service ledger.Service, timeout time.Duration) http.H
 	mux.HandleFunc("GET /ping", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		_, _ = w.Write([]byte("pong"))
+	})
+	mux.HandleFunc("GET /ready", func(w http.ResponseWriter, r *http.Request) {
+		if !service.Ready(r.Context()) {
+			writeError(w, http.StatusServiceUnavailable, "Ledger is not ready")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
 	})
 	mux.HandleFunc("POST /api/auth/register", s.register)
 	mux.HandleFunc("POST /api/auth/login", s.login)
@@ -62,15 +69,7 @@ func (s *Server) createTransaction(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "date must use YYYY-MM-DD format")
 		return
 	}
-	if err := tx.Validate(); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
 	created, err := s.ledger.AddTransaction(r.Context(), tx)
-	if errors.Is(err, ledger.ErrBudgetExceeded) {
-		writeError(w, http.StatusConflict, "budget exceeded")
-		return
-	}
 	if err != nil {
 		writeServiceError(w, err)
 		return
@@ -95,12 +94,12 @@ func (s *Server) bulkImportTransactions(w http.ResponseWriter, r *http.Request) 
 		workers = parsed
 	}
 
-	transactions := make([]ledger.Transaction, 0, len(requests))
+	transactions := make([]Transaction, 0, len(requests))
 	for _, request := range requests {
 		transactions = append(transactions, request.toDomainForBulk())
 	}
 	summary, err := s.ledger.BulkImport(r.Context(), transactions, workers)
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+	if timedOut(err) {
 		writeJSON(w, http.StatusGatewayTimeout, map[string]any{
 			"error":   "request timed out",
 			"summary": summary,
@@ -133,11 +132,7 @@ func (s *Server) createBudget(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 		return
 	}
-	b := ledger.Budget{Category: request.Category, Limit: request.Limit}
-	if err := b.Validate(); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
+	b := Budget{Category: request.Category, Limit: request.Limit}
 	created, err := s.ledger.SetBudget(r.Context(), b)
 	if err != nil {
 		writeServiceError(w, err)
@@ -193,11 +188,23 @@ func writeError(w http.ResponseWriter, status int, message string) {
 	writeJSON(w, status, map[string]string{"error": message})
 }
 func writeServiceError(w http.ResponseWriter, err error) {
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+	if timedOut(err) {
 		writeError(w, http.StatusGatewayTimeout, "request timed out")
 		return
 	}
-	writeError(w, http.StatusInternalServerError, "internal server error")
+	switch status.Code(err) {
+	case codes.InvalidArgument:
+		writeError(w, http.StatusBadRequest, status.Convert(err).Message())
+	case codes.FailedPrecondition, codes.Aborted:
+		writeError(w, http.StatusConflict, "budget exceeded")
+	default:
+		writeError(w, http.StatusInternalServerError, "internal server error")
+	}
+}
+
+func timedOut(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
+		status.Code(err) == codes.DeadlineExceeded || status.Code(err) == codes.Canceled
 }
 func timeoutMiddleware(timeout time.Duration, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

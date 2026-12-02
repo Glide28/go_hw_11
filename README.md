@@ -1,14 +1,13 @@
-# Домашнее задание №11 по Go
+# Домашнее задание №12 по Go
 
 **Группа:** BHEMBD-25
 
 **Студент:** Арсений Паниклов
 
-Тема: «Инфраструктура. Docker и CI/CD».
+Тема: «Продвинутая инфраструктура. Kubernetes и мониторинг».
 
-Gateway и Ledger собираются отдельными многоэтапными Dockerfile. В Compose
-Gateway использует Ledger как библиотеку и подключается к PostgreSQL и Redis.
-Образ Ledger можно собрать отдельно.
+Gateway принимает HTTP, а отдельный процесс Ledger обслуживает операции
+с данными по gRPC. PostgreSQL и Redis подключены только к Ledger.
 
 ## Возможности
 
@@ -22,7 +21,7 @@ Gateway использует Ledger как библиотеку и подклю�
 - пакетный импорт транзакций через настраиваемый пул воркеров;
 - конкурентный расчёт отчёта по категориям;
 - единые JSON-ошибки и таймауты запросов;
-- Docker Compose для PostgreSQL, Redis и Gateway;
+- Docker Compose для PostgreSQL, Redis, Ledger и Gateway;
 - OpenAPI-описание и пример Google Apps Script.
 
 ## Структура
@@ -34,52 +33,68 @@ ledger/                     gRPC-сервер, бизнес-логика и до
   internal/service/         бюджеты, транзакции, отчёты и кэш
   internal/repository/      PostgreSQL и Redis
   migrations/               схема БД
-openapi.yaml                спецификация API
+proto/ledger/v1/ledger.proto контракт между сервисами
+openapi.yaml                спецификация HTTP API
 google-apps-script.js       интеграция с Google Таблицами
 docker-compose.yml          локальное окружение
 ```
 
-Направление зависимостей в стенде: `HTTP Gateway → встроенный Ledger → Service → Domain`. PostgreSQL и Redis
+Направление зависимостей в стенде: `HTTP Gateway → gRPC Ledger → Service → Domain`. PostgreSQL и Redis
 подключаются в слое приложения, поэтому бизнес-логика не зависит от деталей
 хранения.
 
 ## Быстрый запуск
 
-1. Создайте локальный файл окружения:
+В Bash, WSL или другом окружении с GNU Make:
 
-```powershell
-Copy-Item .env.example .env
+```sh
+cp .env.example .env
+# Задайте JWT_SECRET в .env.
+make compose-up
+curl -fsS http://127.0.0.1:8080/ping
+curl -fsS http://127.0.0.1:8080/ready
 ```
 
-2. Замените `JWT_SECRET` в `.env` на длинную случайную строку.
+При запуске Ledger применяет миграции Goose. Для отдельного запуска миграций
+с хоста используйте `docker compose up -d --wait db`, затем `make migrate-up`.
+`make migrate-down` откатывает последнюю миграцию. Остановите Ledger перед
+откатом, поскольку на старте он повторно применит миграции.
 
-3. Запустите проект:
+| Переменная | Назначение |
+|---|---|
+| `JWT_SECRET` | Обязательный секрет подписи JWT. Задайте длинную случайную строку. |
+| `LEDGER_ADDR` | Адрес Ledger для Gateway. В Compose `ledger:50051`, вне Compose по умолчанию `localhost:50051`. |
+| `LEDGER_PORT` | Порт gRPC, по умолчанию 50051. При изменении обновите `LEDGER_ADDR`. |
+| `GATEWAY_PORT`, `HTTP_HOST_PORT` | Порт Gateway в контейнере и порт хоста, по умолчанию 8080. |
+| `REQUEST_TIMEOUT` | Таймаут HTTP-запроса и вызова gRPC. В Compose 5s, локально по умолчанию 2s. |
+| `DATABASE_URL` | DSN PostgreSQL для Ledger и Goose, запущенных на хосте. |
+| `COMPOSE_DATABASE_URL` | DSN для Ledger внутри Compose, где PostgreSQL доступен на `db:5432`. |
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, `DB_HOST_PORT` | Настройки контейнера БД и его порта на хосте. Согласуйте с обоими DSN. |
+| `REDIS_ADDR`, `REDIS_DB` | Redis для Ledger. В Compose `redis:6379` и база 0. |
 
-```powershell
-docker compose up -d --wait db redis
-go run github.com/pressly/goose/v3/cmd/goose@v3.26.0 -dir ledger/migrations postgres "postgres://postgres:postgres@127.0.0.1:5432/cashapp?sslmode=disable" up
-docker compose up -d --build --wait gateway
-docker compose ps
+`/ping` показывает, что HTTP-процесс отвечает. `/ready` вызывает
+gRPC Health Check и возвращает 503, если Ledger или PostgreSQL недоступны.
+При SIGTERM Gateway завершает текущие HTTP-запросы, а Ledger завершает
+активные RPC. Каждому процессу отводится до 10 секунд.
+
+`make build` собирает оба бинарника в `bin/`. `make test` запускает тесты
+обоих модулей. `make logs` показывает логи, `make compose-down` убирает
+контейнеры стенда. Порты хоста привязаны к loopback. Связь Gateway с Ledger
+в локальной сети Compose использует gRPC без TLS.
+
+### Генерация protobuf
+
+Установите `protoc` и добавьте его вместе с каталогом Go bin в PATH.
+Сгенерированные файлы хранятся в каждом модуле.
+
+```sh
+go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
+go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.0
+make proto
 ```
 
-4. Проверьте доступность:
-
-```powershell
-curl.exe http://localhost:8080/ping
-```
-
-Ожидаемый ответ — `pong`. Compose проверяет тот же маршрут внутри контейнера.
-Команда миграции запускает Pressly Goose через Go. Учётные данные PostgreSQL в Compose предназначены
-для локального стенда, порты PostgreSQL и Gateway привязаны к loopback-интерфейсу.
-
-Отдельная сборка образов из корня репозитория:
-
-```powershell
-docker build -f gateway/Dockerfile -t cashcraft-gateway .
-docker build -f ledger/Dockerfile -t cashcraft-ledger ledger
-```
-
-Контекст сборки Gateway — корень проекта, так как `gateway/go.mod` ссылается на соседний модуль Ledger.
+Если `protoc` не находит стандартные .proto, укажите каталог заголовков
+дистрибутива через `make proto PROTOC_FLAGS="-I /path/to/include"`.
 
 ## Регистрация и авторизация
 
@@ -174,8 +189,13 @@ curl.exe -X POST "http://localhost:8080/api/transactions/bulk?workers=4" `
 ```
 
 Частичные ошибки возвращаются с кодом `200 OK`. При отмене запроса или
-истечении таймаута Gateway возвращает `504 Gateway Timeout`, сообщение об
-ошибке и накопленную к моменту остановки сводку.
+истечении таймаута Gateway возвращает `504 Gateway Timeout`. Если итог
+импорта не получен по gRPC, счётчики в ответе не подтверждают число
+сохранённых строк. Проверьте список транзакций перед повторной отправкой.
+
+Ошибки gRPC преобразуются в HTTP: `InvalidArgument` → 400,
+`FailedPrecondition` и `Aborted` → 409, `DeadlineExceeded` → 504,
+внутренние ошибки и недоступность сервиса → 500.
 
 ## Google Таблицы
 

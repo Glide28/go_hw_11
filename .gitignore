@@ -5,3 +5,7 @@
 .vscode/
 cover.out
 cover.html
+
+.env
+.hw12-tools/
+/bin/

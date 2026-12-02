@@ -3,11 +3,13 @@ package domain
 import (
 	"context"
 	"errors"
+	"math"
 	"strings"
 	"time"
 )
 
 var ErrBudgetExceeded = errors.New("budget exceeded")
+var ErrInvalidArgument = errors.New("invalid input")
 
 type Transaction struct {
 	ID          int       `json:"id"`
@@ -18,7 +20,7 @@ type Transaction struct {
 }
 
 func (tx Transaction) Validate() error {
-	if tx.Amount <= 0 {
+	if tx.Amount <= 0 || math.IsNaN(tx.Amount) || math.IsInf(tx.Amount, 0) {
 		return errors.New("amount must be positive")
 	}
 	if strings.TrimSpace(tx.Category) == "" {
@@ -39,7 +41,7 @@ func (b Budget) Validate() error {
 	if strings.TrimSpace(b.Category) == "" {
 		return errors.New("category must not be empty")
 	}
-	if b.Limit <= 0 {
+	if b.Limit <= 0 || math.IsNaN(b.Limit) || math.IsInf(b.Limit, 0) {
 		return errors.New("limit must be positive")
 	}
 	return nil

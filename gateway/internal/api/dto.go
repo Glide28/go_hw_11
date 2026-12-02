@@ -1,7 +1,6 @@
 package api
 
 import (
-	"github.com/Glide28/go_hw_10/ledger"
 	"time"
 )
 
@@ -27,20 +26,20 @@ type BudgetResponse struct {
 	Limit    float64 `json:"limit"`
 }
 
-func (r CreateTransactionRequest) toDomain() (ledger.Transaction, error) {
+func (r CreateTransactionRequest) toDomain() (Transaction, error) {
 	date, err := time.Parse("2006-01-02", r.Date)
 	if err != nil {
-		return ledger.Transaction{}, err
+		return Transaction{}, err
 	}
-	return ledger.Transaction{Amount: r.Amount, Category: r.Category, Description: r.Description, Date: date}, nil
+	return Transaction{Amount: r.Amount, Category: r.Category, Description: r.Description, Date: date}, nil
 }
-func (r CreateTransactionRequest) toDomainForBulk() ledger.Transaction {
+func (r CreateTransactionRequest) toDomainForBulk() Transaction {
 	date, _ := time.Parse("2006-01-02", r.Date)
-	return ledger.Transaction{Amount: r.Amount, Category: r.Category, Description: r.Description, Date: date}
+	return Transaction{Amount: r.Amount, Category: r.Category, Description: r.Description, Date: date}
 }
-func transactionResponse(tx ledger.Transaction) TransactionResponse {
+func transactionResponse(tx Transaction) TransactionResponse {
 	return TransactionResponse{ID: tx.ID, Amount: tx.Amount, Category: tx.Category, Description: tx.Description, Date: tx.Date.Format("2006-01-02")}
 }
-func budgetResponse(b ledger.Budget) BudgetResponse {
+func budgetResponse(b Budget) BudgetResponse {
 	return BudgetResponse{Category: b.Category, Limit: b.Limit}
 }

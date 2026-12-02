@@ -2,174 +2,130 @@ package rpc
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"log"
 	"time"
 
 	"github.com/Glide28/go_hw_10/ledger"
+	ledgerv1 "github.com/Glide28/go_hw_10/ledger/ledger/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/encoding"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
-const serviceName = "cashcraft.Ledger"
+const dateLayout = "2006-01-02"
 
-type jsonCodec struct{}
-
-func (jsonCodec) Name() string                           { return "json" }
-func (jsonCodec) Marshal(value any) ([]byte, error)      { return json.Marshal(value) }
-func (jsonCodec) Unmarshal(data []byte, value any) error { return json.Unmarshal(data, value) }
-func init()                                              { encoding.RegisterCodec(jsonCodec{}) }
-
-type empty struct{}
-type budgetList struct {
-	Items []ledger.Budget `json:"items"`
-}
-type transactionList struct {
-	Items []ledger.Transaction `json:"items"`
-}
-type bulkImportRequest struct {
-	Items   []ledger.Transaction `json:"items"`
-	Workers int                  `json:"workers"`
-}
-type reportRequest struct {
-	From time.Time `json:"from"`
-	To   time.Time `json:"to"`
-}
-type reportList struct {
-	Items []ledger.ReportItem `json:"items"`
+type Server struct {
+	ledgerv1.UnimplementedLedgerServiceServer
+	service ledger.Service
 }
 
-type Server struct{ service ledger.Service }
-type serverInterface interface{}
+func Register(server grpc.ServiceRegistrar, service ledger.Service) {
+	ledgerv1.RegisterLedgerServiceServer(server, &Server{service: service})
+}
 
-func Register(server *grpc.Server, service ledger.Service) {
-	server.RegisterService(&serviceDescription, &Server{service: service})
+func (s *Server) AddTransaction(ctx context.Context, request *ledgerv1.CreateTransactionRequest) (*ledgerv1.Transaction, error) {
+	value, err := s.service.AddTransaction(ctx, transactionRequest(request))
+	if err != nil {
+		return nil, mapServerError(err)
+	}
+	return transactionResponse(value), nil
 }
-func (s *Server) setBudget(ctx context.Context, request *ledger.Budget) (*ledger.Budget, error) {
-	value, err := s.service.SetBudget(ctx, *request)
-	return &value, mapServerError(err)
-}
-func (s *Server) listBudgets(ctx context.Context, _ *empty) (*budgetList, error) {
-	items, err := s.service.ListBudgets(ctx)
-	return &budgetList{Items: items}, mapServerError(err)
-}
-func (s *Server) addTransaction(ctx context.Context, request *ledger.Transaction) (*ledger.Transaction, error) {
-	value, err := s.service.AddTransaction(ctx, *request)
-	return &value, mapServerError(err)
-}
-func (s *Server) bulkImport(ctx context.Context, request *bulkImportRequest) (*ledger.ImportSummary, error) {
-	value, err := s.service.BulkImport(ctx, request.Items, request.Workers)
-	return &value, mapServerError(err)
-}
-func (s *Server) listTransactions(ctx context.Context, _ *empty) (*transactionList, error) {
+
+func (s *Server) ListTransactions(ctx context.Context, _ *emptypb.Empty) (*ledgerv1.ListTransactionsResponse, error) {
 	items, err := s.service.ListTransactions(ctx)
-	return &transactionList{Items: items}, mapServerError(err)
+	if err != nil {
+		return nil, mapServerError(err)
+	}
+	response := &ledgerv1.ListTransactionsResponse{Items: make([]*ledgerv1.Transaction, 0, len(items))}
+	for _, item := range items {
+		response.Items = append(response.Items, transactionResponse(item))
+	}
+	return response, nil
 }
-func (s *Server) report(ctx context.Context, request *reportRequest) (*reportList, error) {
-	items, err := s.service.GetReportSummary(ctx, request.From, request.To)
-	return &reportList{Items: items}, mapServerError(err)
+
+func (s *Server) SetBudget(ctx context.Context, request *ledgerv1.CreateBudgetRequest) (*ledgerv1.Budget, error) {
+	value, err := s.service.SetBudget(ctx, ledger.Budget{Category: request.GetCategory(), Limit: request.GetLimit()})
+	if err != nil {
+		return nil, mapServerError(err)
+	}
+	return budgetResponse(value), nil
+}
+
+func (s *Server) ListBudgets(ctx context.Context, _ *emptypb.Empty) (*ledgerv1.ListBudgetsResponse, error) {
+	items, err := s.service.ListBudgets(ctx)
+	if err != nil {
+		return nil, mapServerError(err)
+	}
+	response := &ledgerv1.ListBudgetsResponse{Items: make([]*ledgerv1.Budget, 0, len(items))}
+	for _, item := range items {
+		response.Items = append(response.Items, budgetResponse(item))
+	}
+	return response, nil
+}
+
+func (s *Server) GetReportSummary(ctx context.Context, request *ledgerv1.ReportSummaryRequest) (*ledgerv1.ReportSummaryResponse, error) {
+	from, fromErr := time.Parse(dateLayout, request.GetFrom())
+	to, toErr := time.Parse(dateLayout, request.GetTo())
+	if fromErr != nil || toErr != nil || to.Before(from) {
+		return nil, status.Error(codes.InvalidArgument, "use YYYY-MM-DD dates with from <= to")
+	}
+	items, err := s.service.GetReportSummary(ctx, from, to)
+	if err != nil {
+		return nil, mapServerError(err)
+	}
+	response := &ledgerv1.ReportSummaryResponse{Totals: make(map[string]float64, len(items))}
+	for _, item := range items {
+		response.Totals[item.Category] = item.Total
+	}
+	return response, nil
+}
+
+func (s *Server) BulkImport(ctx context.Context, request *ledgerv1.BulkImportRequest) (*ledgerv1.BulkImportResponse, error) {
+	if request.GetWorkers() < 0 || request.GetWorkers() > 64 {
+		return nil, status.Error(codes.InvalidArgument, "workers must be between 0 and 64")
+	}
+	items := make([]ledger.Transaction, 0, len(request.GetItems()))
+	for _, item := range request.GetItems() {
+		items = append(items, transactionRequest(item))
+	}
+	summary, err := s.service.BulkImport(ctx, items, int(request.GetWorkers()))
+	if err != nil {
+		return nil, mapServerError(err)
+	}
+	response := &ledgerv1.BulkImportResponse{Accepted: int32(summary.Accepted), Rejected: int32(summary.Rejected)}
+	for _, item := range summary.Errors {
+		response.Errors = append(response.Errors, &ledgerv1.ImportError{Index: int32(item.Index), Error: item.Error})
+	}
+	return response, nil
+}
+
+func transactionRequest(request *ledgerv1.CreateTransactionRequest) ledger.Transaction {
+	// Invalid dates become zero and are rejected by the domain, including per bulk row.
+	date, _ := time.Parse(dateLayout, request.GetDate())
+	return ledger.Transaction{Amount: request.GetAmount(), Category: request.GetCategory(), Description: request.GetDescription(), Date: date}
+}
+
+func transactionResponse(value ledger.Transaction) *ledgerv1.Transaction {
+	return &ledgerv1.Transaction{Id: int64(value.ID), Amount: value.Amount, Category: value.Category,
+		Description: value.Description, Date: value.Date.Format(dateLayout)}
+}
+
+func budgetResponse(value ledger.Budget) *ledgerv1.Budget {
+	return &ledgerv1.Budget{Category: value.Category, Limit: value.Limit}
 }
 
 func mapServerError(err error) error {
-	if err == nil {
-		return nil
-	}
-	if errors.Is(err, ledger.ErrBudgetExceeded) {
-		return status.Error(codes.FailedPrecondition, err.Error())
-	}
-	if errors.Is(err, context.Canceled) {
-		return status.Error(codes.Canceled, err.Error())
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return status.Error(codes.DeadlineExceeded, err.Error())
-	}
-	return status.Error(codes.Internal, err.Error())
-}
-
-type Client struct{ connection *grpc.ClientConn }
-
-func Dial(address string) (*Client, error) {
-	connection, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithDefaultCallOptions(grpc.ForceCodec(jsonCodec{})))
-	if err != nil {
-		return nil, err
-	}
-	return &Client{connection: connection}, nil
-}
-func (c *Client) Close() error { return c.connection.Close() }
-func (c *Client) SetBudget(ctx context.Context, value ledger.Budget) (ledger.Budget, error) {
-	var response ledger.Budget
-	err := c.connection.Invoke(ctx, "/"+serviceName+"/SetBudget", &value, &response)
-	return response, mapClientError(err)
-}
-func (c *Client) ListBudgets(ctx context.Context) ([]ledger.Budget, error) {
-	var response budgetList
-	err := c.connection.Invoke(ctx, "/"+serviceName+"/ListBudgets", &empty{}, &response)
-	return response.Items, mapClientError(err)
-}
-func (c *Client) AddTransaction(ctx context.Context, value ledger.Transaction) (ledger.Transaction, error) {
-	var response ledger.Transaction
-	err := c.connection.Invoke(ctx, "/"+serviceName+"/AddTransaction", &value, &response)
-	return response, mapClientError(err)
-}
-func (c *Client) BulkImport(ctx context.Context, items []ledger.Transaction, workers int) (ledger.ImportSummary, error) {
-	var response ledger.ImportSummary
-	err := c.connection.Invoke(ctx, "/"+serviceName+"/BulkImport", &bulkImportRequest{Items: items, Workers: workers}, &response)
-	return response, mapClientError(err)
-}
-func (c *Client) ListTransactions(ctx context.Context) ([]ledger.Transaction, error) {
-	var response transactionList
-	err := c.connection.Invoke(ctx, "/"+serviceName+"/ListTransactions", &empty{}, &response)
-	return response.Items, mapClientError(err)
-}
-func (c *Client) GetReportSummary(ctx context.Context, from, to time.Time) ([]ledger.ReportItem, error) {
-	var response reportList
-	err := c.connection.Invoke(ctx, "/"+serviceName+"/GetReportSummary", &reportRequest{From: from, To: to}, &response)
-	return response.Items, mapClientError(err)
-}
-func mapClientError(err error) error {
-	if err == nil {
-		return nil
-	}
-	switch status.Code(err) {
-	case codes.FailedPrecondition:
-		return ledger.ErrBudgetExceeded
-	case codes.Canceled:
-		return context.Canceled
-	case codes.DeadlineExceeded:
-		return context.DeadlineExceeded
+	switch {
+	case errors.Is(err, ledger.ErrInvalidArgument):
+		return status.Error(codes.InvalidArgument, err.Error())
+	case errors.Is(err, ledger.ErrBudgetExceeded):
+		return status.Error(codes.FailedPrecondition, "budget exceeded")
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return status.FromContextError(err).Err()
 	default:
-		return err
+		log.Printf("Ledger request failed: %v", err)
+		return status.Error(codes.Internal, "internal server error")
 	}
-}
-
-func unaryHandler[Request any, Response any](method string, call func(*Server, context.Context, *Request) (*Response, error)) grpc.MethodDesc {
-	return grpc.MethodDesc{MethodName: method, Handler: func(server any, ctx context.Context, decode func(any) error, interceptor grpc.UnaryServerInterceptor) (any, error) {
-		request := new(Request)
-		if err := decode(request); err != nil {
-			return nil, err
-		}
-		invoke := func(ctx context.Context, request any) (any, error) {
-			return call(server.(*Server), ctx, request.(*Request))
-		}
-		if interceptor == nil {
-			return invoke(ctx, request)
-		}
-		return interceptor(ctx, request, &grpc.UnaryServerInfo{Server: server, FullMethod: "/" + serviceName + "/" + method}, invoke)
-	}}
-}
-
-var serviceDescription = grpc.ServiceDesc{
-	ServiceName: serviceName,
-	HandlerType: (*serverInterface)(nil),
-	Methods: []grpc.MethodDesc{
-		unaryHandler("SetBudget", (*Server).setBudget),
-		unaryHandler("ListBudgets", (*Server).listBudgets),
-		unaryHandler("AddTransaction", (*Server).addTransaction),
-		unaryHandler("BulkImport", (*Server).bulkImport),
-		unaryHandler("ListTransactions", (*Server).listTransactions),
-		unaryHandler("GetReportSummary", (*Server).report),
-	},
 }

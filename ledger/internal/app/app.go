@@ -16,24 +16,24 @@ import (
 	"github.com/Glide28/go_hw_10/ledger/internal/service"
 )
 
-func Open(ctx context.Context) (service.Service, func(), error) {
+func Open(ctx context.Context) (service.Service, func(context.Context) bool, func(), error) {
 	db, err := sql.Open("pgx", databaseURL())
 	if err != nil {
-		return nil, nil, fmt.Errorf("open PostgreSQL: %w", err)
+		return nil, nil, nil, fmt.Errorf("open PostgreSQL: %w", err)
 	}
 	db.SetMaxOpenConns(10)
 	db.SetMaxIdleConns(5)
 	db.SetConnMaxLifetime(30 * time.Minute)
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
-		return nil, nil, fmt.Errorf("connect to PostgreSQL: %w", err)
+		return nil, nil, nil, fmt.Errorf("connect to PostgreSQL: %w", err)
 	}
 
 	redisDB, _ := strconv.Atoi(envOrDefault("REDIS_DB", "0"))
 	cache, err := redisrepo.New(ctx, envOrDefault("REDIS_ADDR", "localhost:6379"), os.Getenv("REDIS_PASSWORD"), redisDB)
 	if err != nil {
 		_ = db.Close()
-		return nil, nil, fmt.Errorf("connect to Redis: %w", err)
+		return nil, nil, nil, fmt.Errorf("connect to Redis: %w", err)
 	}
 	log.Printf("connected to Redis at %s (db=%d)", envOrDefault("REDIS_ADDR", "localhost:6379"), redisDB)
 
@@ -42,7 +42,7 @@ func Open(ctx context.Context) (service.Service, func(), error) {
 		_ = cache.Close()
 		_ = db.Close()
 	}
-	return application, closeFn, nil
+	return application, func(ctx context.Context) bool { return db.PingContext(ctx) == nil }, closeFn, nil
 }
 
 func databaseURL() string {

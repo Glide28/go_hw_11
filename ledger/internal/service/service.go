@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"sort"
@@ -36,7 +37,7 @@ func New(budgets domain.BudgetRepository, expenses domain.ExpenseRepository, cac
 func (s *service) SetBudget(ctx context.Context, budget domain.Budget) (domain.Budget, error) {
 	budget.Category = strings.TrimSpace(budget.Category)
 	if err := budget.Validate(); err != nil {
-		return domain.Budget{}, fmt.Errorf("invalid budget: %w", err)
+		return domain.Budget{}, fmt.Errorf("%w: %v", domain.ErrInvalidArgument, err)
 	}
 	created, err := s.budgets.Upsert(ctx, budget)
 	if err == nil && s.cache != nil {
@@ -71,7 +72,7 @@ func (s *service) ListBudgets(ctx context.Context) ([]domain.Budget, error) {
 func (s *service) AddTransaction(ctx context.Context, transaction domain.Transaction) (domain.Transaction, error) {
 	transaction.Category = strings.TrimSpace(transaction.Category)
 	if err := transaction.Validate(); err != nil {
-		return domain.Transaction{}, fmt.Errorf("invalid transaction: %w", err)
+		return domain.Transaction{}, fmt.Errorf("%w: %v", domain.ErrInvalidArgument, err)
 	}
 	if err := ctx.Err(); err != nil {
 		return domain.Transaction{}, err
@@ -173,10 +174,12 @@ func (s *service) BulkImport(
 			continue
 		}
 		summary.Rejected++
-		summary.Errors = append(summary.Errors, domain.ImportError{
-			Index: item.index,
-			Error: item.err.Error(),
-		})
+		message := item.err.Error()
+		if !errors.Is(item.err, domain.ErrBudgetExceeded) && !errors.Is(item.err, domain.ErrInvalidArgument) {
+			log.Printf("bulk import row %d failed: %v", item.index, item.err)
+			message = "internal server error"
+		}
+		summary.Errors = append(summary.Errors, domain.ImportError{Index: item.index, Error: message})
 	}
 	sort.Slice(summary.Errors, func(i, j int) bool {
 		return summary.Errors[i].Index < summary.Errors[j].Index

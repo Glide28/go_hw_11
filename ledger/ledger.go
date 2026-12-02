@@ -16,7 +16,8 @@ type ImportSummary = domain.ImportSummary
 type Service = service.Service
 
 var ErrBudgetExceeded = domain.ErrBudgetExceeded
+var ErrInvalidArgument = domain.ErrInvalidArgument
 
-func OpenService(ctx context.Context) (Service, func(), error) {
+func OpenService(ctx context.Context) (Service, func(context.Context) bool, func(), error) {
 	return app.Open(ctx)
 }

@@ -5,8 +5,6 @@ import (
 	"net/http"
 	"strconv"
 	"time"
-
-	"github.com/Glide28/go_hw_10/ledger"
 )
 
 func (s *Server) exportTransactionsCSV(w http.ResponseWriter, r *http.Request) {
@@ -47,8 +45,8 @@ func (s *Server) importTransactionsCSV(w http.ResponseWriter, r *http.Request) {
 		}
 		amount, amountErr := strconv.ParseFloat(record[0], 64)
 		date, dateErr := time.Parse("2006-01-02", record[3])
-		transaction := ledger.Transaction{Amount: amount, Category: record[1], Description: record[2], Date: date}
-		if amountErr != nil || dateErr != nil || transaction.Validate() != nil {
+		transaction := Transaction{Amount: amount, Category: record[1], Description: record[2], Date: date}
+		if amountErr != nil || dateErr != nil {
 			errorsCount++
 			continue
 		}

@@ -9,10 +9,16 @@ paths:
     get:
       responses:
         '200':
-          description: Service is ready
+          description: HTTP process is alive
           content:
             text/plain:
               schema: {type: string, example: pong}
+  /ready:
+    get:
+      summary: Check Ledger and its PostgreSQL connection
+      responses:
+        '200': {description: Ready to serve requests}
+        '503': {description: Ledger or PostgreSQL is unavailable}
   /api/auth/register:
     post:
       summary: Register a user
